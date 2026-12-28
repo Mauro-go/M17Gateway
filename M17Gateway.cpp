@@ -653,12 +653,19 @@ int CM17Gateway::run()
 		hangTimer.clock(ms);
 		if (hangTimer.isRunning() && hangTimer.hasExpired()) {
 			if (revert && !startupReflector.empty() && m_reflector != startupReflector) {
+				CM17Reflector* refl = reflectors.find(startupReflector);
+				if (refl == nullptr) {
+					LogWarning("Startup reflector %s unavailable, keeping current link", startupReflector.c_str());
+					hangTimer.start();
+					CThread::sleep(5U);
+					continue;
+				}
+
 				if (m_status == M17_STATUS::LINKED || m_status == M17_STATUS::LINKING)
 					m_network->unlink();
 
 				LogMessage("Relinked from %s to %s due to inactivity", m_reflector.c_str(), startupReflector.c_str());
 
-				CM17Reflector* refl = reflectors.find(startupReflector);
 				m_reflector = startupReflector;
 				m_addr      = refl->m_addr;
 				m_addrLen   = refl->m_addrLen;
