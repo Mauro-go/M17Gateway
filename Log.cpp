@@ -31,6 +31,9 @@
 #include <ctime>
 #include <cassert>
 #include <cstring>
+#include <mutex>
+
+static std::mutex m_logMutex;
 
 static unsigned int m_fileLevel = 2U;
 static std::string m_filePath;
@@ -116,7 +119,7 @@ static bool logOpenNoRotate()
 	return status;
 }
 
-bool LogOpen()
+static bool LogOpen()
 {
 	if (m_fileRotate)
 		return logOpenRotate();
@@ -126,6 +129,7 @@ bool LogOpen()
 
 bool LogInitialise(bool daemon, const std::string& filePath, const std::string& fileRoot, unsigned int fileLevel, unsigned int displayLevel, bool rotate)
 {
+	std::lock_guard<std::mutex> lock(m_logMutex);
 	m_filePath     = filePath;
 	m_fileRoot     = fileRoot;
 	m_fileLevel    = fileLevel;
@@ -141,12 +145,16 @@ bool LogInitialise(bool daemon, const std::string& filePath, const std::string& 
 
 void LogFinalise()
 {
-	if (m_fpLog != nullptr)
+	std::lock_guard<std::mutex> lock(m_logMutex);
+	if (m_fpLog != nullptr) {
 		::fclose(m_fpLog);
+		m_fpLog = nullptr;
+	}
 }
 
 void Log(unsigned int level, const char* fmt, ...)
 {
+	std::lock_guard<std::mutex> lock(m_logMutex);
 	assert(fmt != nullptr);
 
 	char buffer[501U];
@@ -186,7 +194,8 @@ void Log(unsigned int level, const char* fmt, ...)
 	}
 
 	if (level == 6U) {		// Fatal
-		::fclose(m_fpLog);
+		if (m_fpLog != nullptr)
+			::fclose(m_fpLog);
 		exit(1);
 	}
 }
