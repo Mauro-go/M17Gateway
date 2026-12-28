@@ -26,12 +26,17 @@
 #include <cassert>
 #include <cstring>
 #include <cctype>
+#include <sstream>
 
 CReflectors::CReflectors(const std::string& hostsFile1, const std::string& hostsFile2, unsigned int reloadTime) :
 m_hostsFile1(hostsFile1),
 m_hostsFile2(hostsFile2),
 m_reflectors(),
-m_timer(1000U, reloadTime * 60U)
+m_timer(1000U, reloadTime * 60U),
+m_pending(nullptr),
+m_reloadDone(false),
+m_reloadRunning(false),
+m_reloadSuccess(false)
 {
 	if (reloadTime > 0U)
 		m_timer.start();
@@ -39,6 +44,10 @@ m_timer(1000U, reloadTime * 60U)
 
 CReflectors::~CReflectors()
 {
+	if (m_reloadRunning)
+		wait();
+
+	delete m_pending;
 	for (std::vector<CM17Reflector*>::iterator it = m_reflectors.begin(); it != m_reflectors.end(); ++it)
 		delete *it;
 
@@ -60,17 +69,16 @@ bool CReflectors::load()
 			if (buffer[0U] == '#')
 				continue;
 
-			char* p1 = ::strtok(buffer, " \t\r\n");
-			char* p2 = ::strtok(nullptr,   " \t\r\n");
-			char* p3 = ::strtok(nullptr,   " \t\r\n");
+			std::istringstream line(buffer);
+			std::string p1, p2, p3;
 
-			if (p1 != nullptr && p2 != nullptr && p3 != nullptr) {
+			if (line >> p1 >> p2 >> p3) {
 				std::string name = std::string(p1);
 				name.resize(M17_CALLSIGN_LENGTH - 2U, ' ');
 
 				std::string host = std::string(p2);
 
-				unsigned int port= (unsigned int)::atoi(p3);
+				unsigned int port= (unsigned int)::atoi(p3.c_str());
 
 				sockaddr_storage addr;
 				unsigned int addrLen;
@@ -96,18 +104,17 @@ bool CReflectors::load()
 			if (buffer[0U] == '#')
 				continue;
 
-			char* p1 = ::strtok(buffer, " \t\r\n");
-			char* p2 = ::strtok(nullptr, " \t\r\n");
-			char* p3 = ::strtok(nullptr, " \t\r\n");
+			std::istringstream line(buffer);
+			std::string p1, p2, p3;
 
-			if (p1 != nullptr && p2 != nullptr && p3 != nullptr) {
+			if (line >> p1 >> p2 >> p3) {
 				// Don't allow duplicate reflector ids from the secondary hosts file.
 				std::string name = std::string(p1);
 				name.resize(M17_CALLSIGN_LENGTH - 2U, ' ');
 
 				if (find(name) == nullptr) {
 					std::string host  = std::string(p2);
-					unsigned int port = (unsigned int)::atoi(p3);
+					unsigned int port = (unsigned int)::atoi(p3.c_str());
 
 					sockaddr_storage addr;
 					unsigned int addrLen;
@@ -149,12 +156,46 @@ CM17Reflector* CReflectors::find(const std::string& name)
 	return nullptr;
 }
 
+void CReflectors::entry()
+{
+	m_reloadSuccess = m_pending->load();
+	m_reloadDone.store(true);
+}
+
 void CReflectors::clock(unsigned int ms)
 {
 	m_timer.clock(ms);
 
-	if (m_timer.isRunning() && m_timer.hasExpired()) {
-		load();
+	if (m_reloadRunning && m_reloadDone.load()) {
+		wait();
+
+		if (m_reloadSuccess) {
+			m_reflectors.swap(m_pending->m_reflectors);
+			LogInfo("M17 reflector list updated asynchronously");
+		} else {
+			LogWarning("M17 reflector reload failed, keeping previous list");
+		}
+
+		delete m_pending;
+		m_pending = nullptr;
+		m_reloadRunning = false;
 		m_timer.start();
+	}
+
+	if (!m_reloadRunning && m_timer.isRunning() && m_timer.hasExpired()) {
+		m_pending = new CReflectors(m_hostsFile1, m_hostsFile2, 0U);
+		m_reloadDone.store(false);
+		m_reloadSuccess = false;
+
+		LogInfo("Starting asynchronous M17 reflector reload");
+
+		m_reloadRunning = run();
+
+		if (!m_reloadRunning) {
+			delete m_pending;
+			m_pending = nullptr;
+			LogWarning("Unable to start M17 reflector reload thread");
+			m_timer.start();
+		}
 	}
 }

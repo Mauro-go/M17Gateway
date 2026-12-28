@@ -21,6 +21,8 @@
 
 #include "UDPSocket.h"
 #include "Timer.h"
+#include "Thread.h"
+#include <atomic>
 
 #include <vector>
 #include <string>
@@ -39,7 +41,7 @@ public:
 	unsigned int     m_addrLen;
 };
 
-class CReflectors {
+class CReflectors : private CThread {
 public:
 	CReflectors(const std::string& hostsFile1, const std::string& hostsFile2, unsigned int reloadTime);
 	~CReflectors();
@@ -55,6 +57,13 @@ private:
 	std::string  m_hostsFile2;
 	std::vector<CM17Reflector*> m_reflectors;
 	CTimer       m_timer;
+
+	CReflectors* m_pending;
+	std::atomic<bool> m_reloadDone;
+	bool m_reloadRunning;
+	bool m_reloadSuccess;
+
+	void entry() override;
 };
 
 #endif
